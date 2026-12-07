@@ -3,6 +3,7 @@ import { useAuth } from '../contexts/AuthContext';
 import api from '../services/api';
 import type { PerformanceLog } from '../services/api';
 import { CheckIcon, TestIcon, PlusIcon, TrendUpIcon, TrendDownIcon } from '../components/ui/Icons';
+import TodayCard from '../components/curriculum/TodayCard';
 import './HomePage.css';
 
 const StatCard: React.FC<{
@@ -66,6 +67,8 @@ const HomePage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {user?.role !== 'trainer' && <TodayCard />}
 
       <div className="grid-4 home-stats">
         <StatCard icon={<CheckIcon size={20} />} label="Total Reviews" value={totalReviews} color="var(--color-info)" />

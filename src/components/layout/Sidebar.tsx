@@ -1,11 +1,12 @@
 import React from 'react';
-import { NavLink } from 'react-router-dom';
+import { NavLink, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '../../contexts/AuthContext';
 import {
   HomeIcon, TaskIcon, TestIcon, ForumIcon, UsersIcon,
   LogoHexIcon, ChevronLeftIcon, ChevronRightIcon, UserIcon, LogOutIcon,
   AttendanceIcon, DoubtIcon, MapIcon, BookOpenIcon, GithubIcon,
+  BarChartIcon, LayersIcon, CalendarIcon, GraduationIcon,
 } from '../ui/Icons';
 import './Sidebar.css';
 
@@ -14,16 +15,36 @@ interface SidebarProps {
   onToggle: () => void;
 }
 
-const BASE_NAV = [
+type NavItem = {
+  path: string;
+  Icon: React.ComponentType<{ size?: number }>;
+  label: string;
+};
+
+type NavSection = { title: string | null; items: NavItem[] };
+
+// Pages available to every role.
+const GENERAL_NAV: NavItem[] = [
   { path: '/',               Icon: HomeIcon,       label: 'Home'          },
+  { path: '/curriculum',     Icon: CalendarIcon,   label: 'Curriculum'    },
   { path: '/learning-path',  Icon: MapIcon,        label: 'Learning Path' },
-  { path: '/activity',       Icon: TaskIcon,       label: 'Activity'      },
   { path: '/tests',          Icon: TestIcon,       label: 'Tests'         },
   { path: '/doubts',         Icon: DoubtIcon,      label: 'Doubts'        },
-  { path: '/github',         Icon: GithubIcon,     label: 'PR Reviews'    },
+  { path: '/github',         Icon: GithubIcon,     label: 'GitHub'        },
   { path: '/forum',          Icon: ForumIcon,      label: 'Forum'         },
   { path: '/attendance',     Icon: AttendanceIcon, label: 'Attendance'    },
   { path: '/arena',          Icon: MapIcon,        label: 'Arena'         },
+];
+
+// Pages only trainers see.
+const TRAINER_NAV: NavItem[] = [
+  { path: '/activity',              Icon: TaskIcon,     label: 'Activity'          },
+  { path: '/cohorts',               Icon: BarChartIcon, label: 'Cohorts Analytics' },
+  { path: '/users',                 Icon: UsersIcon,    label: 'Users'             },
+  { path: '/curriculum/builder',    Icon: GraduationIcon, label: 'Curriculum Builder' },
+  { path: '/curriculum/library',    Icon: LayersIcon,   label: 'Module Library'    },
+  { path: '/learning-path/trainer', Icon: LayersIcon,   label: 'LP Admin'          },
+  { path: '/rag-manager',           Icon: BookOpenIcon, label: 'RAG Manager'       },
 ];
 
 const labelVariants = {
@@ -45,15 +66,20 @@ const labelVariants = {
 const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggle }) => {
   const { user, logout } = useAuth();
   const isTrainer = user?.role === 'trainer';
-  const navItems = isTrainer
+  const { pathname } = useLocation();
+
+  // A nav item is active for its own sub-pages, but not for a sub-page that is itself a nav item
+  // (e.g. /learning-path/trainer belongs to "LP Admin", not "Learning Path").
+  const allPaths = [...GENERAL_NAV, ...TRAINER_NAV].map(item => item.path);
+  const ownedByOtherItem = (path: string) =>
+    allPaths.some(other => other !== path && other.startsWith(`${path}/`) && pathname.startsWith(other));
+  // Students get one untitled list; trainers get the shared pages plus a separate trainer section.
+  const sections: NavSection[] = isTrainer
     ? [
-        ...BASE_NAV,
-        { path: '/cohorts', Icon: UsersIcon, label: 'Cohorts Analytics' },
-        { path: '/users', Icon: UsersIcon, label: 'Users' },
-        { path: '/learning-path/trainer', Icon: BookOpenIcon, label: 'LP Admin' },
-        { path: '/rag-manager', Icon: BookOpenIcon, label: 'RAG Manager' },
+        { title: 'General', items: GENERAL_NAV },
+        { title: 'Trainer Tools', items: TRAINER_NAV },
       ]
-    : BASE_NAV.filter(item => item.path !== '/activity');
+    : [{ title: null, items: GENERAL_NAV }];
 
   return (
     <aside className={`sidebar ${collapsed ? 'sidebar--collapsed' : ''}`}>
@@ -96,41 +122,59 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggle }) => {
       <div className="gold-divider sidebar__divider" />
 
       <nav className="sidebar__nav">
-        {navItems.map(({ path, Icon, label }, i) => (
-          <NavLink
-            key={path}
-            to={path}
-            end={path === '/'}
-            className={({ isActive }) =>
-              `sidebar__nav-item ${isActive ? 'sidebar__nav-item--active' : ''}`
-            }
-            style={{ animationDelay: `${i * 40}ms` }}
-          >
-            <motion.span
-              className="sidebar__nav-icon"
-              whileHover={{ scale: 1.18 }}
-              whileTap={{ scale: 0.88 }}
-              transition={{ type: 'spring', stiffness: 400, damping: 18 }}
+        {sections.map((section, sectionIndex) => {
+          // Keep the stagger animation continuous across sections.
+          const offset = sections.slice(0, sectionIndex).reduce((n, sec) => n + sec.items.length, 0);
+          return (
+            <div
+              key={section.title ?? 'main'}
+              className="sidebar__section"
+              role={section.title ? 'group' : undefined}
+              aria-label={section.title ?? undefined}
             >
-              <Icon size={17} />
-            </motion.span>
-            <AnimatePresence>
-              {!collapsed && (
-                <motion.span
-                  className="sidebar__nav-label"
-                  variants={labelVariants}
-                  initial="hidden"
-                  animate="visible"
-                  exit="exit"
-                  style={{ overflow: 'hidden', whiteSpace: 'nowrap' }}
-                >
-                  {label}
-                </motion.span>
+              {section.title && (
+                collapsed
+                  ? sectionIndex > 0 && <div className="sidebar__section-divider" aria-hidden="true" />
+                  : <div className="sidebar__section-title">{section.title}</div>
               )}
-            </AnimatePresence>
-            {collapsed && <span className="sidebar__tooltip">{label}</span>}
-          </NavLink>
-        ))}
+              {section.items.map(({ path, Icon, label }, i) => (
+                <NavLink
+                  key={path}
+                  to={path}
+                  end={path === '/'}
+                  className={({ isActive }) =>
+                    `sidebar__nav-item ${isActive && !ownedByOtherItem(path) ? 'sidebar__nav-item--active' : ''}`
+                  }
+                  style={{ animationDelay: `${(offset + i) * 40}ms` }}
+                >
+                  <motion.span
+                    className="sidebar__nav-icon"
+                    whileHover={{ scale: 1.18 }}
+                    whileTap={{ scale: 0.88 }}
+                    transition={{ type: 'spring', stiffness: 400, damping: 18 }}
+                  >
+                    <Icon size={17} />
+                  </motion.span>
+                  <AnimatePresence>
+                    {!collapsed && (
+                      <motion.span
+                        className="sidebar__nav-label"
+                        variants={labelVariants}
+                        initial="hidden"
+                        animate="visible"
+                        exit="exit"
+                        style={{ overflow: 'hidden', whiteSpace: 'nowrap' }}
+                      >
+                        {label}
+                      </motion.span>
+                    )}
+                  </AnimatePresence>
+                  {collapsed && <span className="sidebar__tooltip">{label}</span>}
+                </NavLink>
+              ))}
+            </div>
+          );
+        })}
       </nav>
 
       <div className="sidebar__footer" style={{ borderTop: '1px solid rgba(79,142,255,0.08)', paddingTop: '16px' }}>

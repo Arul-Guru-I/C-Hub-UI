@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import api, { RAGCollection } from '../services/api';
+import api from '../services/api';
+import type { RAGCollection } from '../services/api';
 import { 
   BookOpenIcon, TrashIcon, FileIcon, SearchIcon, RefreshIcon 
 } from '../components/ui/Icons';

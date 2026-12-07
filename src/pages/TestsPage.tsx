@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import api from '../services/api';
 import type {
@@ -7,9 +8,16 @@ import type {
   TestHistoryEntry,
   QuestionResult,
   CollectionInfo,
+  QuestionSourceMode,
+  AssignedQuiz,
+  PregenSource,
+  PregenSourceCollection,
 } from '../services/api';
 import { CheckIcon, XIcon, ClockIcon, ArrowUpIcon, FileIcon, TrashIcon, RefreshIcon } from '../components/ui/Icons';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
+import CohortQuizzesTab from '../components/tests/CohortQuizzesTab';
+import QuestionText from '../components/ui/QuestionText';
+import AssignedQuizzesTab from '../components/tests/AssignedQuizzesTab';
 import './TestsPage.css';
 
 type Phase = 'setup' | 'generating' | 'quiz' | 'submitting' | 'results';
@@ -39,7 +47,7 @@ const HistoryTab: React.FC<{ entries: TestHistoryEntry[]; loading: boolean }> = 
       {entries.map((e, i) => (
         <div key={e.test_id ?? i} className="history-card card anim-fade-up">
           <div className="history-card__left">
-            <span className="history-card__topic">{e.topic}</span>
+            <span className="history-card__topic">{e.quiz_title || e.topic}</span>
           </div>
           <div className="history-card__center">
             <span className="history-card__score" style={{ color: scoreColor(e.score) }}>
@@ -84,12 +92,23 @@ const DEFAULT_TOPICS = [
   "Jenkins",
 ];
 
+const MIN_QUESTIONS = 3;
+const MAX_QUESTIONS = 30;
+
 // ── TestsPage ────────────────────────────────────────────────────────────────
 
 const TestsPage: React.FC = () => {
   const { user } = useAuth();
+  const [searchParams] = useSearchParams();
 
-  const [activeTab, setActiveTab] = useState<'quiz' | 'history' | 'knowledge'>('quiz');
+  // ?tab=assigned opens the learner's assigned quizzes (linked from the curriculum)
+  const [activeTab, setActiveTab] = useState<'quiz' | 'assigned' | 'history' | 'knowledge' | 'cohort-quizzes'>(
+    () => (searchParams.get('tab') === 'assigned' && user?.role !== 'trainer' ? 'assigned' : 'quiz'),
+  );
+  // assigned quiz being taken (null for self-generated practice tests)
+  const [assignedQuizId, setAssignedQuizId] = useState<string | null>(null);
+  const [startingAssigned, setStartingAssigned] = useState<string | null>(null);
+  const [assignedError, setAssignedError] = useState('');
 
   // setup
   const [topics, setTopics] = useState<string[]>(DEFAULT_TOPICS);
@@ -98,6 +117,12 @@ const TestsPage: React.FC = () => {
   const [selectedDifficulty, setSelectedDifficulty] = useState("medium");
   const [numQuestions, setNumQuestions] = useState(5);
   const [topicsError] = useState('');
+
+  // question source: pre-generated bank vs fresh generation
+  const [sourcePref, setSourcePref] = useState<QuestionSourceMode>('bank');
+  const [bankCounts, setBankCounts] = useState<Record<string, number> | null>(null);
+  const [bankLoading, setBankLoading] = useState(false);
+  const [bankError, setBankError] = useState(false);
 
   // quiz flow
   const [phase, setPhase] = useState<Phase>('setup');
@@ -133,6 +158,10 @@ const TestsPage: React.FC = () => {
   const [pregenPoolSize, setPregenPoolSize] = useState(30);
   const [pregenLoading, setPregenLoading] = useState(false);
   const [pregenMessage, setPregenMessage] = useState('');
+  const [pregenWarn, setPregenWarn] = useState(false);
+  const [pregenSource, setPregenSource] = useState<PregenSource>('rag');
+  const [pregenCols, setPregenCols] = useState<PregenSourceCollection[] | null>(null);
+  const [pregenColsKey, setPregenColsKey] = useState(0); // bump to re-check after a run
 
   useEffect(() => {
     api.tests.getTopics()
@@ -145,6 +174,43 @@ const TestsPage: React.FC = () => {
       })
       .catch(() => { /* keep DEFAULT_TOPICS */ });
   }, []);
+
+  // Check the question bank whenever the topic changes (counts cover every difficulty)
+  useEffect(() => {
+    if (!selectedTopic) return;
+    let cancelled = false;
+    setBankLoading(true);
+    setBankError(false);
+    setBankCounts(null);
+    api.tests.getBankStatus(selectedTopic)
+      .then(data => { if (!cancelled) setBankCounts(data.counts ?? {}); })
+      .catch(() => { if (!cancelled) { setBankCounts({}); setBankError(true); } })
+      .finally(() => { if (!cancelled) setBankLoading(false); });
+    return () => { cancelled = true; };
+  }, [selectedTopic]);
+
+  const bankCount = bankCounts?.[selectedDifficulty] ?? 0;
+  const bankAvailable = !bankLoading && bankCount >= MIN_QUESTIONS;
+  // Use the bank when chosen and usable; otherwise fall back to fresh generation
+  const sourceMode: QuestionSourceMode = sourcePref === 'bank' && bankAvailable ? 'bank' : 'fresh';
+  const sliderMax = sourceMode === 'bank' && bankAvailable
+    ? Math.min(MAX_QUESTIONS, bankCount)
+    : MAX_QUESTIONS;
+
+  // Keep the slider value inside its range when the range shrinks
+  useEffect(() => {
+    if (numQuestions > sliderMax) setNumQuestions(sliderMax);
+  }, [sliderMax, numQuestions]);
+
+  const bankHint = bankLoading
+    ? 'Checking…'
+    : bankError
+      ? "Couldn't check the bank"
+      : bankCount === 0
+        ? `Empty for ${selectedDifficulty}`
+        : bankCount < MIN_QUESTIONS
+          ? `Only ${bankCount} ${selectedDifficulty} question${bankCount === 1 ? '' : 's'}`
+          : `${bankCount} ${selectedDifficulty} questions available`;
 
   const fetchCollections = useCallback(async () => {
     setCollectionsLoading(true);
@@ -178,7 +244,7 @@ const TestsPage: React.FC = () => {
     setPhase('generating');
     setQuizError('');
     try {
-      const test = await api.tests.generateTest(selectedTopic, selectedDifficulty, numQuestions);
+      const test = await api.tests.generateTest(selectedTopic, selectedDifficulty, numQuestions, sourceMode);
       setCurrentTest(test);
       setAnswers({});
       setPhase('quiz');
@@ -215,11 +281,46 @@ const TestsPage: React.FC = () => {
   };
 
   const handleReset = () => {
+    const wasAssigned = assignedQuizId !== null;
     setPhase('setup');
     setCurrentTest(null);
     setAnswers({});
     setResults(null);
     setQuizError('');
+    setAssignedQuizId(null);
+    if (wasAssigned) setActiveTab('assigned');
+  };
+
+  const handleStartAssigned = async (quiz: AssignedQuiz) => {
+    setStartingAssigned(quiz.quiz_id);
+    setAssignedError('');
+    try {
+      const test = await api.tests.getTest(quiz.quiz_id);
+      setCurrentTest(test);
+      setAnswers({});
+      setResults(null);
+      setQuizError('');
+      setAssignedQuizId(quiz.quiz_id);
+      setPhase('quiz');
+      setActiveTab('quiz');
+    } catch (err: any) {
+      setAssignedError(err?.response?.data?.detail ?? 'Could not open this quiz.');
+    } finally {
+      setStartingAssigned(null);
+    }
+  };
+
+  // Switching tabs abandons an in-progress assigned quiz (nothing is saved until submit)
+  const switchTab = (tab: typeof activeTab) => {
+    if (assignedQuizId && tab !== 'quiz') {
+      if (phase === 'quiz' && !window.confirm('Leave this quiz? Your answers so far will be lost.')) return;
+      setPhase('setup');
+      setCurrentTest(null);
+      setAnswers({});
+      setResults(null);
+      setAssignedQuizId(null);
+    }
+    setActiveTab(tab);
   };
 
   const fetchTrainerHistory = useCallback(async () => {
@@ -260,15 +361,34 @@ const TestsPage: React.FC = () => {
     }
   };
 
+  // Which mcq_/arena_mcq_ collections RAG pre-generation would read for this topic
+  useEffect(() => {
+    if (!pregenTopic || pregenSource !== 'rag') return;
+    let cancelled = false;
+    api.tests.getPregenSources(pregenTopic, pregenDifficulty)
+      .then(cols => { if (!cancelled) setPregenCols(cols); })
+      .catch(() => { if (!cancelled) setPregenCols([]); });
+    return () => { cancelled = true; setPregenCols(null); };
+  }, [pregenTopic, pregenDifficulty, pregenSource, pregenColsKey]);
+
+  const pregenUnused = pregenCols?.reduce((s, c) => s + c.unused_chunks, 0) ?? 0;
+  const pregenRagBlocked = pregenSource === 'rag' && pregenCols !== null && pregenUnused === 0;
+
   const handlePregen = async () => {
     if (!pregenTopic) return;
     setPregenLoading(true);
     setPregenMessage('');
+    setPregenWarn(false);
     try {
-      const res = await api.tests.pregenTopic({ topic: pregenTopic, difficulty: pregenDifficulty, pool_size: pregenPoolSize });
+      const res = await api.tests.pregenTopic({
+        topic: pregenTopic, difficulty: pregenDifficulty, pool_size: pregenPoolSize, source: pregenSource,
+      });
       setPregenMessage(res.message);
+      setPregenWarn(res.added < res.requested);
+      setPregenColsKey(k => k + 1);
     } catch (err: any) {
       setPregenMessage(err?.response?.data?.detail ?? 'Pre-generation failed.');
+      setPregenWarn(true);
     } finally {
       setPregenLoading(false);
     }
@@ -305,25 +425,54 @@ const TestsPage: React.FC = () => {
       <div className="quiz-tabs">
         <button
           className={`quiz-tab ${activeTab === 'quiz' ? 'quiz-tab--active' : ''}`}
-          onClick={() => setActiveTab('quiz')}
+          onClick={() => switchTab('quiz')}
         >
-          Take a Test
+          {assignedQuizId ? 'Assigned Quiz' : 'Take a Test'}
         </button>
+        {!isTrainer && (
+          <button
+            className={`quiz-tab ${activeTab === 'assigned' ? 'quiz-tab--active' : ''}`}
+            onClick={() => switchTab('assigned')}
+          >
+            Assigned to Me
+          </button>
+        )}
         <button
           className={`quiz-tab ${activeTab === 'history' ? 'quiz-tab--active' : ''}`}
-          onClick={() => setActiveTab('history')}
+          onClick={() => switchTab('history')}
         >
           My Results
         </button>
         {isTrainer && (
           <button
+            className={`quiz-tab ${activeTab === 'cohort-quizzes' ? 'quiz-tab--active' : ''}`}
+            onClick={() => switchTab('cohort-quizzes')}
+          >
+            Cohort Quizzes
+          </button>
+        )}
+        {isTrainer && (
+          <button
             className={`quiz-tab ${activeTab === 'knowledge' ? 'quiz-tab--active' : ''}`}
-            onClick={() => setActiveTab('knowledge')}
+            onClick={() => switchTab('knowledge')}
           >
             Knowledge Base
           </button>
         )}
       </div>
+
+      {/* ASSIGNED TAB (learners) */}
+      {activeTab === 'assigned' && !isTrainer && (
+        <div>
+          {assignedError && <div className="login-error" style={{ marginBottom: 12 }}>{assignedError}</div>}
+          <AssignedQuizzesTab onStart={handleStartAssigned} starting={startingAssigned} />
+        </div>
+      )}
+
+      {/* COHORT QUIZZES TAB (trainers) */}
+      {activeTab === 'cohort-quizzes' && isTrainer && (
+        <CohortQuizzesTab topics={topics} difficulties={difficulties} />
+      )}
 
       {/* HISTORY TAB */}
       {activeTab === 'history' && (
@@ -529,7 +678,7 @@ const TestsPage: React.FC = () => {
               </div>
               <div>
                 <h2 className="knowledge-card__title">Pre-generate Question Bank</h2>
-                <p className="knowledge-card__desc">Bulk-generate and store questions so tests load instantly from the bank.</p>
+                <p className="knowledge-card__desc">Add new questions to the bank so tests load instantly. Existing bank questions are kept.</p>
               </div>
             </div>
 
@@ -552,7 +701,44 @@ const TestsPage: React.FC = () => {
             </div>
 
             <div className="form-group" style={{ marginTop: '16px' }}>
-              <label>Pool Size ({pregenPoolSize} questions)</label>
+              <label id="pregen-source-label">Source</label>
+              <div className="source-options" role="radiogroup" aria-labelledby="pregen-source-label">
+                <label className={`source-option ${pregenSource === 'rag' ? 'source-option--active' : ''}`}>
+                  <input type="radio" name="pregen-source" value="rag" checked={pregenSource === 'rag'}
+                    onChange={() => setPregenSource('rag')} />
+                  <span className="source-option__body">
+                    <span className="source-option__title">RAG collections</span>
+                    <span className="source-option__hint">Parses MCQs in your mcq_ and arena_mcq_ content; writes new ones from notes</span>
+                  </span>
+                </label>
+                <label className={`source-option ${pregenSource === 'llm' ? 'source-option--active' : ''}`}>
+                  <input type="radio" name="pregen-source" value="llm" checked={pregenSource === 'llm'}
+                    onChange={() => setPregenSource('llm')} />
+                  <span className="source-option__body">
+                    <span className="source-option__title">Direct from LLM</span>
+                    <span className="source-option__hint">New questions from the model's own knowledge</span>
+                  </span>
+                </label>
+              </div>
+              {pregenSource === 'rag' && pregenTopic && (
+                <div className="pregen-sources">
+                  {pregenCols === null ? 'Checking collections…'
+                    : pregenCols.length === 0 ? `No mcq_ or arena_mcq_ collection for ${pregenTopic}. Upload content or use Direct from LLM.`
+                    : <>
+                        Will read{' '}
+                        {pregenCols.map((c, i) => (
+                          <span key={c.collection}>
+                            {i > 0 && ', '}<code>{c.collection}</code> ({c.unused_chunks} of {c.chunks} chunks unused for {pregenDifficulty})
+                          </span>
+                        ))}
+                        {pregenUnused === 0 && ' — all used up for this difficulty.'}
+                      </>}
+                </div>
+              )}
+            </div>
+
+            <div className="form-group" style={{ marginTop: '16px' }}>
+              <label>New questions to add ({pregenPoolSize})</label>
               <input type="range" min={10} max={50} value={pregenPoolSize} onChange={e => setPregenPoolSize(Number(e.target.value))} style={{ width: '100%' }} />
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginTop: '4px' }}>
                 <span>10</span><span>50</span>
@@ -561,14 +747,14 @@ const TestsPage: React.FC = () => {
 
             <div className="kb-action-bar">
               {pregenMessage && (
-                <div className="kb-msg kb-msg--success">
-                  <CheckIcon size={14} /> {pregenMessage}
+                <div className={`kb-msg ${pregenWarn ? 'kb-msg--warn' : 'kb-msg--success'}`}>
+                  {pregenWarn ? '!' : <CheckIcon size={14} />} {pregenMessage}
                 </div>
               )}
               <button
                 className="btn btn-primary"
                 onClick={handlePregen}
-                disabled={pregenLoading || !pregenTopic}
+                disabled={pregenLoading || !pregenTopic || pregenRagBlocked}
                 style={{ marginLeft: 'auto' }}
               >
                 {pregenLoading ? (
@@ -621,23 +807,56 @@ const TestsPage: React.FC = () => {
               </div>
 
               <div className="form-group">
+                <label id="question-source-label">Question Source</label>
+                <div className="source-options" role="radiogroup" aria-labelledby="question-source-label">
+                  <label className={`source-option ${sourceMode === 'bank' ? 'source-option--active' : ''} ${!bankAvailable ? 'source-option--disabled' : ''}`}>
+                    <input
+                      type="radio"
+                      name="question-source"
+                      value="bank"
+                      checked={sourceMode === 'bank'}
+                      disabled={!bankAvailable}
+                      onChange={() => setSourcePref('bank')}
+                    />
+                    <span className="source-option__body">
+                      <span className="source-option__title">Question bank</span>
+                      <span className="source-option__hint">{bankHint}</span>
+                    </span>
+                  </label>
+                  <label className={`source-option ${sourceMode === 'fresh' ? 'source-option--active' : ''}`}>
+                    <input
+                      type="radio"
+                      name="question-source"
+                      value="fresh"
+                      checked={sourceMode === 'fresh'}
+                      onChange={() => setSourcePref('fresh')}
+                    />
+                    <span className="source-option__body">
+                      <span className="source-option__title">Generate freshly</span>
+                      <span className="source-option__hint">New questions from AI · slower</span>
+                    </span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="form-group">
                 <label>Number of Questions ({numQuestions})</label>
                 <input
                   type="range"
-                  min={3}
-                  max={15}
+                  min={MIN_QUESTIONS}
+                  max={sliderMax}
                   value={numQuestions}
                   onChange={e => setNumQuestions(Number(e.target.value))}
                   style={{ width: '100%' }}
                 />
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginTop: '4px' }}>
-                  <span>3</span><span>15</span>
+                  <span>{MIN_QUESTIONS}</span><span>{sliderMax}</span>
                 </div>
               </div>
 
               <button
                 className="btn btn-primary"
-                disabled={!selectedTopic || !selectedDifficulty || topics.length === 0}
+                disabled={!selectedTopic || !selectedDifficulty || topics.length === 0 || bankLoading}
                 onClick={handleGenerate}
                 style={{ marginTop: '8px', alignSelf: 'flex-start' }}
               >
@@ -650,7 +869,7 @@ const TestsPage: React.FC = () => {
           {phase === 'generating' && (
             <div className="quiz-loading card anim-fade-up">
               <div className="quiz-loading__spinner" />
-              <p>Generating your quiz with AI…</p>
+              <p>{sourceMode === 'bank' ? 'Loading questions from the bank…' : 'Generating your quiz with AI…'}</p>
             </div>
           )}
 
@@ -660,13 +879,13 @@ const TestsPage: React.FC = () => {
               <div className="quiz-active__header card" style={{ marginBottom: '16px', padding: '16px 20px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <span className="quiz-active__topic">{currentTest.topic}</span>
+                    <span className="quiz-active__topic">{currentTest.title || currentTest.topic}</span>
                     <span className="quiz-active__difficulty" style={{ color: difficultyColor(currentTest.difficulty) }}>
                       {currentTest.difficulty}
                     </span>
                     {currentTest.source && (
-                      <span style={{ background: currentTest.source === 'bank' ? 'var(--color-success)' : 'var(--color-primary)', color: 'white', fontSize: '0.75rem', padding: '2px 8px', borderRadius: '12px', fontWeight: 600 }}>
-                        {currentTest.source === 'bank' ? 'From Bank' : currentTest.source === 'rag' ? 'RAG Grounded' : 'AI Generated'}
+                      <span style={{ background: currentTest.source === 'trainer' ? 'var(--color-purple)' : currentTest.source === 'bank' ? 'var(--color-success)' : 'var(--color-primary)', color: 'white', fontSize: '0.75rem', padding: '2px 8px', borderRadius: '12px', fontWeight: 600 }}>
+                        {currentTest.source === 'trainer' ? 'Assigned' : currentTest.source === 'bank' ? 'From Bank' : currentTest.source === 'rag' ? 'RAG Grounded' : 'AI Generated'}
                       </span>
                     )}
                   </div>
@@ -687,7 +906,7 @@ const TestsPage: React.FC = () => {
                 return (
                   <div key={q.id} className="question-card card anim-fade-up" style={{ marginBottom: '14px', padding: '20px 24px' }}>
                     <p className="question-card__num">Question {qi + 1}</p>
-                    <p className="question-card__text">{q.question}</p>
+                    <QuestionText className="question-card__text" text={q.question} />
                     <div className="question-options">
                       {q.options.map((opt, oi) => (
                         <button
@@ -708,7 +927,10 @@ const TestsPage: React.FC = () => {
               {quizError && <div className="login-error" style={{ marginBottom: '12px' }}>{quizError}</div>}
 
               <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end', marginTop: '8px' }}>
-                <button className="btn btn-ghost btn-sm" onClick={handleReset}>Cancel</button>
+                <button className="btn btn-ghost btn-sm" onClick={() => {
+                  if (assignedQuizId && !window.confirm('Leave this quiz? Your answers so far will be lost.')) return;
+                  handleReset();
+                }}>Cancel</button>
                 <button
                   className="btn btn-primary"
                   disabled={!allAnswered}
@@ -739,7 +961,7 @@ const TestsPage: React.FC = () => {
                   {results.correct_count} out of {results.total} correct
                 </div>
                 <div className="results-score-card__meta">
-                  {currentTest.topic} ·{' '}
+                  {currentTest.title ? `${currentTest.title} · ${currentTest.topic}` : currentTest.topic} ·{' '}
                   <span style={{ color: difficultyColor(currentTest.difficulty) }}>{currentTest.difficulty}</span>
                 </div>
                 <div className="results-bar" style={{ margin: '16px auto 0', maxWidth: '240px' }}>
@@ -787,7 +1009,7 @@ const TestsPage: React.FC = () => {
                       {r.correct ? <CheckIcon size={15} /> : <XIcon size={15} />}
                     </span>
                     <span className="result-item__qnum">Q{i + 1}</span>
-                    <span className="result-item__question">{r.question}</span>
+                    <QuestionText className="result-item__question" text={r.question ?? ''} />
                   </div>
                   <div className="result-item__answers">
                     <span className={`result-item__answer ${r.correct ? 'result-item__answer--correct' : 'result-item__answer--wrong'}`}>
@@ -807,7 +1029,7 @@ const TestsPage: React.FC = () => {
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '20px' }}>
                 <button className="btn btn-primary" onClick={handleReset}>
-                  Take Another Test
+                  {assignedQuizId ? 'Back to Assigned Quizzes' : 'Take Another Test'}
                 </button>
               </div>
             </div>

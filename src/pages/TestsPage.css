@@ -93,6 +93,68 @@
   background: var(--color-surface-3);
 }
 
+/* ── Question source radios ── */
+.source-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.source-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.source-option:hover {
+  border-color: var(--color-border-hover);
+}
+
+.source-option--active {
+  border-color: var(--color-primary);
+  background: var(--color-surface-3);
+}
+
+.source-option input {
+  margin: 3px 0 0;
+  accent-color: var(--color-primary);
+  flex-shrink: 0;
+}
+
+.source-option__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.source-option__title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.source-option__hint {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.source-option--disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.source-option--disabled:hover {
+  border-color: var(--color-border);
+}
+
 /* ── Loading spinner ── */
 .quiz-loading {
   display: flex;
@@ -312,6 +374,8 @@
 }
 
 .result-item__question {
+  flex: 1;
+  min-width: 0;
   font-size: 14px;
   font-weight: 600;
   color: var(--color-text-primary);
@@ -632,4 +696,26 @@
   text-align: center;
   color: var(--color-text-muted);
   font-size: 14px;
+}
+
+/* ── Pre-generation source hint ── */
+.pregen-sources {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  line-height: 1.6;
+}
+
+.pregen-sources code {
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--color-surface-3);
+  color: var(--color-text-primary);
+}
+
+.kb-msg--warn {
+  color: var(--color-warning);
+  background: rgba(251, 146, 60, 0.1);
+  border: 1px solid rgba(251, 146, 60, 0.25);
 }

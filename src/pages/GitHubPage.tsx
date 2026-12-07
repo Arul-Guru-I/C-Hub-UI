@@ -1,38 +1,22 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import api from '../services/api';
 import type {
-  GithubOrgsResponse, GithubRepo, GithubConfig, OrgWebhooksResponse,
+  GithubOrgsResponse, GithubConfig, OrgWebhooksResponse,
   Feedback, UserInDB, PerformanceLog, CombinedFeedbackResponse,
   ProjectCollection, ProjectIngestResponse,
 } from '../services/api';
-import { ChevronRightIcon, RefreshIcon, PlusIcon } from '../components/ui/Icons';
+import { RefreshIcon, PlusIcon } from '../components/ui/Icons';
 import { useAuth } from '../contexts/AuthContext';
 import PerformanceCharts from '../components/charts/PerformanceCharts';
+import RepoExplorer from '../components/github/RepoExplorer';
 import './GitHubPage.css';
 
 type Tab = 'reviews' | 'feedback' | 'repos' | 'webhooks' | 'content';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
-
-const langColor: Record<string, string> = {
-  JavaScript: '#f7df1e', TypeScript: '#3178c6', Python: '#3572a5',
-  Java: '#b07219', 'C++': '#f34b7d', Go: '#00add8', Rust: '#dea584',
-  HTML: '#e34c26', CSS: '#563d7c', Shell: '#89e051',
-};
-
-function timeAgo(iso: string | null): string {
-  if (!iso) return '';
-  const diff = Date.now() - new Date(iso).getTime();
-  const d = Math.floor(diff / 86400000);
-  if (d === 0) return 'today';
-  if (d === 1) return 'yesterday';
-  if (d < 30) return `${d}d ago`;
-  const m = Math.floor(d / 30);
-  if (m < 12) return `${m}mo ago`;
-  return `${Math.floor(m / 12)}y ago`;
-}
 
 const scoreColor = (score: number) =>
   score >= 75 ? 'var(--color-success)' : score >= 50 ? 'var(--color-warning)' : 'var(--color-danger)';
@@ -53,85 +37,6 @@ interface IngestErrorProps { message: string; }
 const IngestError: React.FC<IngestErrorProps> = ({ message }) => (
   <div className="rv-ingest-banner rv-ingest-banner--error">{message}</div>
 );
-
-// ── Repo card ──────────────────────────────────────────────────────────────
-
-const RepoCard: React.FC<{ repo: GithubRepo }> = ({ repo }) => (
-  <a href={repo.html_url} target="_blank" rel="noopener noreferrer" className="gh-repo-card">
-    <div className="gh-repo-card__top">
-      <span className="gh-repo-card__name">{repo.name}</span>
-      <span className={`gh-repo-card__vis ${repo.private ? 'gh-repo-card__vis--private' : 'gh-repo-card__vis--public'}`}>
-        {repo.private ? 'Private' : 'Public'}
-      </span>
-    </div>
-    {repo.description && <p className="gh-repo-card__desc">{repo.description}</p>}
-    <div className="gh-repo-card__meta">
-      {repo.language && (
-        <span className="gh-repo-card__lang">
-          <span className="gh-repo-card__lang-dot" style={{ background: langColor[repo.language] ?? 'var(--color-text-muted)' }} />
-          {repo.language}
-        </span>
-      )}
-      {repo.stargazers_count > 0 && <span className="gh-repo-card__stat">★ {repo.stargazers_count}</span>}
-      {repo.forks_count > 0 && <span className="gh-repo-card__stat">⑂ {repo.forks_count}</span>}
-      {repo.open_issues_count > 0 && <span className="gh-repo-card__stat">● {repo.open_issues_count} issues</span>}
-      {repo.updated_at && (
-        <span className="gh-repo-card__stat gh-repo-card__stat--muted">Updated {timeAgo(repo.updated_at)}</span>
-      )}
-    </div>
-  </a>
-);
-
-// ── Org section (accordion) ────────────────────────────────────────────────
-
-interface OrgSectionProps {
-  title: string;
-  subtitle: string;
-  repos: GithubRepo[];
-  avatarUrl?: string | null;
-  filter: string;
-}
-
-const OrgSection: React.FC<OrgSectionProps> = ({ title, subtitle, repos, avatarUrl, filter }) => {
-  const [open, setOpen] = useState(true);
-  const visible = useMemo(() => {
-    if (!filter.trim()) return repos;
-    const q = filter.toLowerCase();
-    return repos.filter(r =>
-      r.name.toLowerCase().includes(q) ||
-      r.description?.toLowerCase().includes(q) ||
-      r.language?.toLowerCase().includes(q)
-    );
-  }, [repos, filter]);
-
-  return (
-    <div className="gh-section card">
-      <button className="gh-section__header" onClick={() => setOpen(o => !o)}>
-        <div className="gh-section__title-row">
-          {avatarUrl
-            ? <img src={avatarUrl} alt={title} className="gh-section__avatar" />
-            : <span className="gh-section__avatar gh-section__avatar--placeholder">{title.charAt(0).toUpperCase()}</span>
-          }
-          <div>
-            <span className="gh-section__name">{title}</span>
-            <span className="gh-section__sub">{subtitle}</span>
-          </div>
-        </div>
-        <span className="gh-section__chevron" style={{ transform: open ? 'rotate(90deg)' : 'rotate(0)' }}>
-          <ChevronRightIcon size={15} />
-        </span>
-      </button>
-      {open && (
-        <div className="gh-section__body">
-          {visible.length === 0
-            ? <div className="gh-empty">{filter ? 'No repos match your filter.' : 'No repositories found.'}</div>
-            : <div className="gh-repo-grid">{visible.map(r => <RepoCard key={r.id} repo={r} />)}</div>
-          }
-        </div>
-      )}
-    </div>
-  );
-};
 
 // ── Org allow-list settings panel ─────────────────────────────────────────
 
@@ -437,14 +342,25 @@ const GitHubPage: React.FC = () => {
   const { user } = useAuth();
   const isTrainer = user?.role === 'trainer' || user?.role === 'admin';
 
-  // ── Tab ──
-  const [activeTab, setActiveTab] = useState<Tab>('reviews');
+  // ── Tab (kept in the URL; trainers land on Repositories) ──
+  const [searchParams, setSearchParams] = useSearchParams();
+  const TABS: Tab[] = ['repos', 'reviews', 'feedback', 'webhooks', 'content'];
+  const TRAINER_ONLY: Tab[] = ['repos', 'webhooks', 'content'];
+  const requested = searchParams.get('tab') as Tab | null;
+  const activeTab: Tab = requested && TABS.includes(requested) && (isTrainer || !TRAINER_ONLY.includes(requested))
+    ? requested
+    : (isTrainer ? 'repos' : 'reviews');
+  const setActiveTab = (tab: Tab) => {
+    // org/repo selection only belongs to the Repositories tab
+    const next = new URLSearchParams(tab === 'repos' ? searchParams : undefined);
+    next.set('tab', tab);
+    setSearchParams(next);
+  };
 
   // ── GitHub / Repos state ──
   const [ghData, setGhData] = useState<GithubOrgsResponse | null>(null);
   const [ghLoading, setGhLoading] = useState(false);
   const [ghError, setGhError] = useState('');
-  const [repoFilter, setRepoFilter] = useState('');
   const [showSettings, setShowSettings] = useState(false);
   const ghLoaded = useRef(false);
 
@@ -654,8 +570,8 @@ const GitHubPage: React.FC = () => {
       {/* ── Header ── */}
       <div className="page-header" style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
         <div>
-          <h1>PR Reviews</h1>
-          <p>Automated AI code review for every pull request raised in your organisation.</p>
+          <h1>GitHub</h1>
+          <p>Organisation and repository analytics, plus automated AI code review for every pull request.</p>
         </div>
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
           {isTrainer && activeTab === 'feedback' && (
@@ -682,17 +598,17 @@ const GitHubPage: React.FC = () => {
 
       {/* ── Tab bar ── */}
       <div className="rv-tab-bar" style={{ marginBottom: '20px' }}>
+        {isTrainer && (
+          <button className={`rv-tab-btn${activeTab === 'repos' ? ' rv-tab-btn--active' : ''}`} onClick={() => setActiveTab('repos')}>
+            Repositories
+          </button>
+        )}
         <button className={`rv-tab-btn${activeTab === 'reviews' ? ' rv-tab-btn--active' : ''}`} onClick={() => setActiveTab('reviews')}>
           PR Reviews
         </button>
         <button className={`rv-tab-btn${activeTab === 'feedback' ? ' rv-tab-btn--active' : ''}`} onClick={() => setActiveTab('feedback')}>
           Trainer Feedback
         </button>
-        {isTrainer && (
-          <button className={`rv-tab-btn${activeTab === 'repos' ? ' rv-tab-btn--active' : ''}`} onClick={() => setActiveTab('repos')}>
-            Repositories
-          </button>
-        )}
         {isTrainer && (
           <button className={`rv-tab-btn${activeTab === 'webhooks' ? ' rv-tab-btn--active' : ''}`} onClick={() => setActiveTab('webhooks')}>
             Webhooks
@@ -922,39 +838,9 @@ const GitHubPage: React.FC = () => {
                   <span className="gh-meta-chip__val">{totalVisibleRepos}</span>
                   <span className="gh-meta-chip__lbl">repos shown</span>
                 </div>
-                <input
-                  type="text"
-                  className="form-input gh-filter"
-                  placeholder="Filter repos…"
-                  value={repoFilter}
-                  onChange={e => setRepoFilter(e.target.value)}
-                />
               </div>
 
-              <div className="gh-sections">
-                <OrgSection
-                  title={ghData.personal.login}
-                  subtitle={`${ghData.personal.repos_count} personal repo${ghData.personal.repos_count !== 1 ? 's' : ''}`}
-                  repos={ghData.personal.repos}
-                  avatarUrl={ghData.user.avatar_url}
-                  filter={repoFilter}
-                />
-                {allowedOrgs.map(org => (
-                  <OrgSection
-                    key={org.login}
-                    title={org.login}
-                    subtitle={`${org.repos_count} repo${org.repos_count !== 1 ? 's' : ''}${org.description ? ` · ${org.description}` : ''}`}
-                    repos={org.repos}
-                    avatarUrl={org.avatar_url}
-                    filter={repoFilter}
-                  />
-                ))}
-                {ghData.orgs.length > 0 && allowedOrgs.length === 0 && (
-                  <div className="card gh-blocked-notice">
-                    All organisations are blocked. Use <strong>Manage Org Access</strong> to allow some.
-                  </div>
-                )}
-              </div>
+              <RepoExplorer data={ghData} />
             </>
           )}
         </>

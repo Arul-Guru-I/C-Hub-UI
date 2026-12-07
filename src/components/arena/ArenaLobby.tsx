@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { arenaApi } from '../../services/api';
 import './Arena.css';
 
-export default function ArenaLobby({ gameState, user, onStart }: any) {
+export default function ArenaLobby({ gameState, user, lastEventPayload, onStart }: any) {
   const isTrainer = user?.role === 'trainer' && user?.email === gameState.trainer_id;
   const [loading, setLoading] = useState(false);
   const [pendingQuestions, setPendingQuestions] = useState<any[]>([]);
@@ -10,6 +10,7 @@ export default function ArenaLobby({ gameState, user, onStart }: any) {
   const [filterBatch, setFilterBatch] = useState<number | null>(null);
 
   const [showGenModal, setShowGenModal] = useState(false);
+  const [numQuestions, setNumQuestions] = useState(60);
 
   const generatePool = () => {
     setShowGenModal(true);
@@ -19,9 +20,15 @@ export default function ArenaLobby({ gameState, user, onStart }: any) {
     setShowGenModal(false);
     setLoading(true);
     try {
-      const easyRes = await arenaApi.generatePool(gameState.lobby_id, "easy", 20, forceFresh);
-      const mediumRes = await arenaApi.generatePool(gameState.lobby_id, "medium", 20, forceFresh);
-      const hardRes = await arenaApi.generatePool(gameState.lobby_id, "hard", 20, forceFresh);
+      const split = Math.floor(numQuestions / 3);
+      const remainder = numQuestions % 3;
+      const easyCount = split + (remainder > 0 ? 1 : 0);
+      const mediumCount = split + (remainder > 1 ? 1 : 0);
+      const hardCount = split;
+
+      const easyRes = await arenaApi.generatePool(gameState.lobby_id, "easy", easyCount, forceFresh);
+      const mediumRes = await arenaApi.generatePool(gameState.lobby_id, "medium", mediumCount, forceFresh);
+      const hardRes = await arenaApi.generatePool(gameState.lobby_id, "hard", hardCount, forceFresh);
       
       const newQuestions = [...easyRes.questions, ...mediumRes.questions, ...hardRes.questions];
       setPendingQuestions(prev => [...prev, ...newQuestions]);
@@ -168,6 +175,44 @@ export default function ArenaLobby({ gameState, user, onStart }: any) {
                   Start Match
                 </button>
               </div>
+
+              {loading && (
+                <div style={{
+                  background: 'rgba(255, 255, 255, 0.03)',
+                  border: '1px solid rgba(255, 255, 255, 0.08)',
+                  borderRadius: '12px',
+                  padding: '16px',
+                  marginTop: '20px'
+                }}>
+                  {lastEventPayload?.event === "POOL_GENERATION_PROGRESS" ? (
+                    <>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', fontSize: '0.85rem' }}>
+                        <span style={{ color: '#a1a1aa' }}>
+                          Generating <strong style={{ color: '#3b82f6' }}>{lastEventPayload.difficulty}</strong> questions for <em>{lastEventPayload.topic}</em>
+                        </span>
+                        <span style={{ color: '#3b82f6', fontWeight: 'bold' }}>{lastEventPayload.progress}%</span>
+                      </div>
+                      <div style={{ width: '100%', height: '8px', backgroundColor: 'rgba(255,255,255,0.05)', borderRadius: '4px', overflow: 'hidden' }}>
+                        <div style={{
+                          width: `${lastEventPayload.progress}%`,
+                          height: '100%',
+                          backgroundImage: 'linear-gradient(90deg, #3b82f6, #60a5fa)',
+                          borderRadius: '4px',
+                          transition: 'width 0.4s ease'
+                        }} />
+                      </div>
+                      <p style={{ margin: '8px 0 0 0', fontSize: '0.75rem', color: '#71717a', fontStyle: 'italic' }}>
+                        {lastEventPayload.message}
+                      </p>
+                    </>
+                  ) : (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <span className="arena-spinner-inline"></span>
+                      <span style={{ fontSize: '0.85rem', color: '#a1a1aa' }}>Initializing AI generation...</span>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             <div className="arena-card" style={{ padding: '48px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
@@ -296,6 +341,93 @@ export default function ArenaLobby({ gameState, user, onStart }: any) {
             <p style={{ color: '#a1a1aa', fontSize: '0.9rem', marginBottom: '24px', lineHeight: '1.5' }}>
               Choose how you would like to prepare the questions. Using the cache is instant, while fresh generation uses AI/RAG to parse files.
             </p>
+            
+            <div style={{ marginBottom: '24px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                <span className="arena-label" style={{ fontSize: '0.85rem' }}>Number of Questions</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <input
+                    type="number"
+                    min="3"
+                    max="150"
+                    value={numQuestions}
+                    onChange={(e) => {
+                      const val = Math.max(3, Math.min(150, Number(e.target.value) || 3));
+                      setNumQuestions(val);
+                    }}
+                    style={{
+                      width: '60px',
+                      background: 'rgba(0, 0, 0, 0.3)',
+                      border: '1px solid rgba(255, 255, 255, 0.2)',
+                      borderRadius: '6px',
+                      color: '#fff',
+                      padding: '4px 6px',
+                      fontSize: '0.85rem',
+                      textAlign: 'center',
+                      fontWeight: 'bold'
+                    }}
+                  />
+                  <span style={{ fontWeight: 'bold', color: '#c084fc', background: 'rgba(168, 85, 247, 0.2)', padding: '2px 10px', borderRadius: '12px', fontSize: '0.85rem' }}>
+                    Total
+                  </span>
+                </div>
+              </div>
+              
+              <input
+                type="range"
+                min="3"
+                max="150"
+                step="3"
+                value={numQuestions}
+                onChange={(e) => setNumQuestions(Number(e.target.value))}
+                className="arena-range"
+                style={{ width: '100%', accentColor: '#a855f7', cursor: 'pointer' }}
+              />
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: '#71717a', marginTop: '4px' }}>
+                <span>Min: 3</span>
+                <span>Max: 150</span>
+              </div>
+              
+              {/* Presets */}
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '12px' }}>
+                {[15, 30, 45, 60, 90, 120].map((preset) => (
+                  <button
+                    key={preset}
+                    onClick={() => setNumQuestions(preset)}
+                    style={{
+                      background: numQuestions === preset ? 'rgba(168, 85, 247, 0.25)' : 'rgba(255, 255, 255, 0.05)',
+                      color: numQuestions === preset ? '#c084fc' : '#a1a1aa',
+                      border: numQuestions === preset ? '1px solid #a855f7' : '1px solid rgba(255, 255, 255, 0.1)',
+                      padding: '4px 10px',
+                      borderRadius: '6px',
+                      cursor: 'pointer',
+                      fontSize: '0.8rem',
+                      fontWeight: 'bold',
+                      transition: 'all 0.15s ease'
+                    }}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              
+              {/* Question Split Display */}
+              <div style={{
+                background: 'rgba(0, 0, 0, 0.15)',
+                border: '1px solid rgba(255, 255, 255, 0.05)',
+                borderRadius: '8px',
+                padding: '10px 14px',
+                marginTop: '12px',
+                fontSize: '0.8rem',
+                color: '#cbd5e1',
+                display: 'flex',
+                justifyContent: 'space-between'
+              }}>
+                <div>🟢 Easy: <strong style={{ color: '#4ade80' }}>{Math.floor(numQuestions / 3) + (numQuestions % 3 > 0 ? 1 : 0)}</strong></div>
+                <div>🟡 Medium: <strong style={{ color: '#facc15' }}>{Math.floor(numQuestions / 3) + (numQuestions % 3 > 1 ? 1 : 0)}</strong></div>
+                <div>🔴 Hard: <strong style={{ color: '#f87171' }}>{Math.floor(numQuestions / 3)}</strong></div>
+              </div>
+            </div>
             
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', marginBottom: '24px' }}>
               {/* Option 1: Database cache */}

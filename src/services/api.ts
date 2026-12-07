@@ -282,21 +282,110 @@ export interface GeneratedTest {
   topic: string;
   difficulty: string;
   num_questions: number;
-  source: 'bank' | 'rag' | 'llm';
+  source: 'bank' | 'rag' | 'llm' | 'trainer';
+  title?: string | null;
+  kind?: string | null;
   questions: TestQuestion[];
 }
+
+export type QuestionSourceMode = 'bank' | 'fresh';
+
+// --- Cohort quizzes (trainer-authored, assigned to learners) ---
+
+export interface QuizQuestionDraft {
+  question: string;
+  options: string[]; // exactly 4
+  correct_index: number;
+  explanation: string;
+}
+
+export interface QuizCreatePayload {
+  title: string;
+  description?: string;
+  topic: string;
+  difficulty: string;
+  cohort: string;
+  assignee_ids: string[]; // empty → whole cohort
+  opens_at?: string | null;
+  due_at?: string | null;
+  questions: QuizQuestionDraft[];
+}
+
+export interface QuizSummary {
+  quiz_id: string;
+  title: string;
+  description: string;
+  topic: string;
+  difficulty: string;
+  num_questions: number;
+  cohort: string;
+  cohort_name?: string;
+  assignee_count: number;
+  opens_at?: string | null;
+  due_at: string | null;
+  /** Learners can open the quiz only while 'open' */
+  window_status?: 'upcoming' | 'open' | 'closed';
+  curriculum_item_id?: string | null;
+  created_at: string | null;
+  created_by_name: string;
+  completed_count: number;
+  average_score: number | null;
+}
+
+export interface QuizLearnerStatus {
+  user_id: string;
+  name: string;
+  email: string;
+  status: 'pending' | 'completed';
+  score: number | null;
+  correct_count: number | null;
+  total: number | null;
+  submitted_at: string | null;
+}
+
+export interface QuizResultsResponse extends QuizSummary {
+  learners: QuizLearnerStatus[];
+}
+
+export interface AssignedQuiz extends Omit<QuizSummary, 'assignee_count' | 'completed_count' | 'average_score'> {
+  status: 'pending' | 'completed';
+  score: number | null;
+  correct_count: number | null;
+  total: number | null;
+  submitted_at: string | null;
+}
+
+export interface BankStatusResponse {
+  topic: string;
+  counts: Record<string, number>;
+}
+
+export type PregenSource = 'rag' | 'llm';
 
 export interface PregenRequest {
   topic: string;
   difficulty?: string;
-  pool_size?: number;
+  pool_size?: number; // number of NEW questions to add
+  source?: PregenSource;
 }
 
 export interface PregenResponse {
   topic: string;
   difficulty: string;
-  pool_size: number;
+  source: PregenSource;
+  added: number;
+  requested: number;
+  by_source: Record<string, number>;
+  exhausted: boolean;
   message: string;
+}
+
+export interface PregenSourceCollection {
+  collection: string;
+  kind: 'mcq' | 'arena';
+  chunks: number;
+  unused_chunks: number;
+  mcq_chunks: number;
 }
 
 export interface AnswerSubmit {
@@ -334,6 +423,7 @@ export interface TestHistoryEntry {
   user_id: string;
   user_name: string;
   topic: string;
+  quiz_title?: string;
   score: number;
   correct_count: number;
   total: number;
@@ -471,8 +561,12 @@ export const testsApi = {
     const response = await apiClient.get<TopicsResponse>('/tests/topics');
     return response.data;
   },
-  generateTest: async (topic: string, difficulty: string, num_questions: number = 5) => {
-    const response = await apiClient.post<GeneratedTest>('/tests/generate', { topic, difficulty, num_questions });
+  generateTest: async (topic: string, difficulty: string, num_questions: number = 5, mode?: QuestionSourceMode) => {
+    const response = await apiClient.post<GeneratedTest>('/tests/generate', { topic, difficulty, num_questions, mode });
+    return response.data;
+  },
+  getBankStatus: async (topic: string) => {
+    const response = await apiClient.get<BankStatusResponse>('/tests/bank-status', { params: { topic } });
     return response.data;
   },
   getTest: async (testId: string) => {
@@ -510,6 +604,38 @@ export const testsApi = {
   pregenTopic: async (data: PregenRequest) => {
     const response = await apiClient.post<PregenResponse>('/tests/pregen', data);
     return response.data;
+  },
+  getPregenSources: async (topic: string, difficulty: string) => {
+    const response = await apiClient.get<{ collections: PregenSourceCollection[] }>(
+      '/tests/pregen/sources', { params: { topic, difficulty } },
+    );
+    return response.data.collections;
+  },
+  draftQuizQuestions: async (topic: string, difficulty: string, num_questions: number, mode?: QuestionSourceMode) => {
+    const response = await apiClient.post<{ source: string; questions: QuizQuestionDraft[] }>(
+      '/tests/quizzes/draft', { topic, difficulty, num_questions, mode },
+    );
+    return response.data;
+  },
+  createQuiz: async (payload: QuizCreatePayload) => {
+    const response = await apiClient.post<QuizSummary>('/tests/quizzes', payload);
+    return response.data;
+  },
+  listQuizzes: async (cohort?: string) => {
+    const response = await apiClient.get<{ quizzes: QuizSummary[] }>('/tests/quizzes', { params: cohort ? { cohort } : {} });
+    return response.data.quizzes;
+  },
+  getQuizResults: async (quizId: string) => {
+    const response = await apiClient.get<QuizResultsResponse>(`/tests/quizzes/${quizId}/results`);
+    return response.data;
+  },
+  deleteQuiz: async (quizId: string) => {
+    const response = await apiClient.delete<{ deleted: boolean }>(`/tests/quizzes/${quizId}`);
+    return response.data;
+  },
+  getMyAssignedQuizzes: async () => {
+    const response = await apiClient.get<{ quizzes: AssignedQuiz[] }>('/tests/assigned/me');
+    return response.data.quizzes;
   },
 };
 
@@ -936,8 +1062,8 @@ export const cohortsApi = {
     const response = await apiClient.get<{ slug: string, name: string, student_count: number, average_score: number }[]>('/cohorts/');
     return response.data;
   },
-  getStudents: async (slug: string) => {
-    const response = await apiClient.get<StudentOverview[]>(`/cohorts/${slug}/students`);
+  getStudents: async (slug: string, limit: number = 50) => {
+    const response = await apiClient.get<StudentOverview[]>(`/cohorts/${slug}/students`, { params: { limit } });
     return response.data;
   },
   getOverview: async (slug: string) => {
@@ -972,7 +1098,60 @@ export interface GithubRepo {
   forks_count: number;
   open_issues_count: number;
   updated_at: string | null;
+  pushed_at?: string | null;
   default_branch: string;
+}
+
+export interface GithubPRItem {
+  number: number;
+  title: string;
+  html_url: string;
+  repo?: string;
+  author: string | null;
+  author_avatar: string | null;
+  state: 'open' | 'closed' | 'merged';
+  created_at: string | null;
+  updated_at: string | null;
+  ai_score: number | null;
+}
+
+export interface WeeklyCount { week_start: string; count: number; }
+
+export interface AIReviewStats { reviewed_prs: number; average_score: number | null; }
+
+export interface OwnerAnalytics {
+  owner: string;
+  personal: boolean;
+  totals: {
+    repos: number; public: number; private: number; stars: number;
+    forks: number; open_issues: number; active_repos_30d: number;
+  };
+  languages: { language: string; repos: number }[];
+  pull_requests: {
+    open: number | null;
+    merged_30d: number | null;
+    opened_12w: number | null;
+    weekly_opened: WeeklyCount[];
+    weekly_truncated: boolean;
+    top_authors: { login: string; avatar_url: string | null; prs: number }[];
+    recent: GithubPRItem[];
+  };
+  ai_reviews: AIReviewStats;
+  repos: GithubRepo[];
+  generated_at: string;
+}
+
+export interface RepoAnalytics {
+  repo: GithubRepo & { created_at: string | null; size_kb: number; watchers: number; topics: string[] };
+  languages: { language: string; bytes: number; percent: number }[];
+  contributors: { login: string; avatar_url: string | null; contributions: number }[];
+  weekly_commits: WeeklyCount[] | null;
+  commit_stats_pending: boolean;
+  pull_requests: { open: number | null; merged: number | null; closed_unmerged: number | null; recent: GithubPRItem[] };
+  open_issues: number | null;
+  recent_commits: { sha: string; message: string; author: string | null; date: string | null; html_url: string }[];
+  ai_reviews: AIReviewStats;
+  generated_at: string;
 }
 
 export interface GithubOrg {
@@ -1030,6 +1209,16 @@ export interface InstallWebhookResponse {
 export const githubApi = {
   listOrgsAndRepos: async (): Promise<GithubOrgsResponse> => {
     const r = await apiClient.get<GithubOrgsResponse>('/github/orgs');
+    return r.data;
+  },
+  getOwnerAnalytics: async (owner: string, personal = false, refresh = false): Promise<OwnerAnalytics> => {
+    const r = await apiClient.get<OwnerAnalytics>(`/github/owners/${encodeURIComponent(owner)}/analytics`, { params: { personal, refresh } });
+    return r.data;
+  },
+  getRepoAnalytics: async (owner: string, repo: string, personal = false, refresh = false): Promise<RepoAnalytics> => {
+    const r = await apiClient.get<RepoAnalytics>(
+      `/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/analytics`, { params: { personal, refresh } },
+    );
     return r.data;
   },
   getSettings: async (): Promise<GithubSettings> => {

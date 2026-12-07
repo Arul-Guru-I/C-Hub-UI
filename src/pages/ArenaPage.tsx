@@ -91,7 +91,7 @@ const ArenaActiveView = ({ lobbyId, user }: { lobbyId: string; user: any }) => {
   }
 
   if (gameState.status === 'LOBBY') {
-    return <ArenaLobby gameState={gameState} user={user} onStart={() => arenaApi.startGame(lobbyId)} />;
+    return <ArenaLobby gameState={gameState} user={user} lastEventPayload={lastEventPayload} onStart={() => arenaApi.startGame(lobbyId)} />;
   }
 
   return <ArenaBoard gameState={gameState} user={user} sendEvent={sendEvent} lastEventPayload={lastEventPayload} answerResult={answerResult} />;

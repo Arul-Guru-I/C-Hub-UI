@@ -185,6 +185,34 @@
   text-overflow: ellipsis;
 }
 
+/* Sections */
+.sidebar__section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sidebar__section + .sidebar__section {
+  margin-top: 14px;
+}
+
+.sidebar__section-title {
+  padding: 6px 12px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.sidebar__section-divider {
+  height: 1px;
+  margin: 0 10px 8px;
+  background: rgba(79, 142, 255, 0.15);
+}
+
 /* Tooltip (collapsed state) */
 .sidebar__tooltip {
   display: none;

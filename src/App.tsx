@@ -17,6 +17,9 @@ import LoginPage from './pages/LoginPage';
 import CohortsPage from './pages/CohortsPage';
 import ArenaPage from './pages/ArenaPage';
 import RAGManagerPage from './pages/RAGManagerPage';
+import MyCurriculumPage from './pages/MyCurriculumPage';
+import CurriculumBuilderPage from './pages/CurriculumBuilderPage';
+import ModuleLibraryPage from './pages/ModuleLibraryPage';
 import ProtectedRoute from './components/auth/ProtectedRoute';
 import { AuthProvider } from './contexts/AuthContext';
 import './styles/index.css';
@@ -47,6 +50,9 @@ const App: React.FC = () => {
               <Route path="arena" element={<ArenaPage />} />
               <Route path="arena/:lobbyId" element={<ArenaPage />} />
               <Route path="rag-manager" element={<RAGManagerPage />} />
+              <Route path="curriculum" element={<MyCurriculumPage />} />
+              <Route path="curriculum/builder" element={<CurriculumBuilderPage />} />
+              <Route path="curriculum/library" element={<ModuleLibraryPage />} />
             </Route>
           </Route>
         </Routes>
